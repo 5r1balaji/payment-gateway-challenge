@@ -3,13 +3,17 @@ package com.checkout.payment.gateway.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.checkout.payment.gateway.enums.PaymentStatus;
+import com.checkout.payment.gateway.exception.BankAuthorizationException;
 import com.checkout.payment.gateway.exception.EventProcessingException;
+import com.checkout.payment.gateway.exception.PaymentValidationException;
 import com.checkout.payment.gateway.model.BankPaymentResponse;
 import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
@@ -24,6 +28,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 
@@ -41,12 +46,14 @@ class PaymentGatewayServiceTest {
   private PaymentsRepository paymentsRepository;
   @Mock
   private BankClient bankClient;
+  @Mock
+  private PaymentRequestValidator paymentRequestValidator;
 
   private PaymentGatewayService service;
 
   @BeforeEach
   void setUp() {
-    service = new PaymentGatewayService(paymentsRepository, bankClient);
+    service = new PaymentGatewayService(paymentsRepository, bankClient, paymentRequestValidator);
   }
 
   private PostPaymentRequest requestWithCard(String cardNumber) {
@@ -116,7 +123,9 @@ class PaymentGatewayServiceTest {
 
         service.processPayment(request);
 
-        verify(bankClient).authorisePayment(request);
+        InOrder calls = inOrder(paymentRequestValidator, bankClient);
+        calls.verify(paymentRequestValidator).validate(request);
+        calls.verify(bankClient).authorisePayment(request);
       }
 
       @Test
@@ -144,6 +153,55 @@ class PaymentGatewayServiceTest {
       }
     }
 
+    @Nested
+    @DisplayName("When the request is invalid")
+    class RejectedPayment {
+
+
+      @Test
+      void paymentRequestIsNullOrEmpty() {
+        doThrow(new PaymentValidationException("Unsupported currency"))
+            .when(paymentRequestValidator).validate(null);
+        PostPaymentResponse result = service.processPayment(null);
+
+        assertThat(result.status()).isEqualTo(PaymentStatus.REJECTED);
+        assertThat(result.cardNumberLastFour()).isNull();
+        assertThat(result.expiryMonth()).isNull();
+        assertThat(result.expiryYear()).isNull();
+        assertThat(result.currency()).isNull();
+        assertThat(result.amount()).isNull();
+        verifyNoInteractions(bankClient);
+      }
+
+      @Test
+      void paymentIsRejectedAndTheBankIsNeverCalled() {
+        PostPaymentRequest invalidRequest = new PostPaymentRequest(
+            "2222405343248877", 12, FUTURE_YEAR, "INR", 100, "123");
+        doThrow(new PaymentValidationException("Unsupported currency"))
+            .when(paymentRequestValidator).validate(invalidRequest);
+
+        PostPaymentResponse result = service.processPayment(invalidRequest);
+
+        assertThat(result.status()).isEqualTo(PaymentStatus.REJECTED);
+        assertThat(result.cardNumberLastFour()).isNull();
+        verifyNoInteractions(bankClient);
+      }
+
+      @Test
+      void rejectedPaymentWithMissingExpiryValuesCanBeReturnedAndSaved() {
+        PostPaymentRequest invalidRequest = new PostPaymentRequest(
+            null, null, null, null, null, null);
+        doThrow(new PaymentValidationException("card number must not be null"))
+            .when(paymentRequestValidator).validate(invalidRequest);
+
+        PostPaymentResponse result = service.processPayment(invalidRequest);
+
+        assertThat(result.status()).isEqualTo(PaymentStatus.REJECTED);
+        assertThat(result.expiryMonth()).isNull();
+        assertThat(result.expiryYear()).isNull();
+        verifyNoInteractions(bankClient);
+      }
+    }
 
     @Nested
     @DisplayName("When bank declines the payment")
@@ -171,10 +229,20 @@ class PaymentGatewayServiceTest {
     }
 
 
-
     @Nested
     @DisplayName("When call to bank fails")
     class BankCallFailed {
+
+      @Test
+      void emptyBankResponseIsReportedAsAnAuthorizationFailure() {
+        when(bankClient.authorisePayment(any())).thenReturn(null);
+
+        assertThatThrownBy(() -> service.processPayment(validRequest()))
+            .isInstanceOf(BankAuthorizationException.class)
+            .hasMessage("Bank returned an empty authorization response");
+
+        verify(paymentsRepository, never()).add(any());
+      }
 
       @Test
       void nothingIsSavedAndTheErrorPropagates() {

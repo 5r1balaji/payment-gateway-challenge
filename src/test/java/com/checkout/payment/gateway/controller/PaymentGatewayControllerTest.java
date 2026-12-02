@@ -1,10 +1,12 @@
 package com.checkout.payment.gateway.controller;
 
 
+import static com.checkout.payment.gateway.enums.PaymentStatus.REJECTED;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.requestTo;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withException;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withStatus;
 import static org.springframework.test.web.client.response.MockRestResponseCreators.withSuccess;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -14,6 +16,7 @@ import com.checkout.payment.gateway.repository.PaymentsRepository;
 import java.io.IOException;
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.UUID;
@@ -55,13 +58,6 @@ class PaymentGatewayControllerTest {
   private static final String DECLINED_CARD = "2222405343248876";
   private static final String BANK_FAILURE_MESSAGE =
       "Payment could not be processed due to an issue with the acquiring bank.";
-  private static final String EXPIRY_MESSAGE = "Card expiry must be in the future";
-  private static final String CURRENCY_MESSAGE = "Unsupported currency";
-  private static final String CVV_MESSAGE = "CVV must be 3-4 digits";
-  private static final String CARD_NUMBER_REQUIRED_MESSAGE = "card number must not be null";
-  private static final String EXPIRY_MONTH_REQUIRED_MESSAGE = "expiry month must not be null";
-  private static final String EXPIRY_MONTH_RANGE_MESSAGE = "expiry month must be between 1 and 12";
-
   private Map<String, Object> validPayment() {
     Map<String, Object> body = new LinkedHashMap<>();
     body.put("card_number", AUTHORIZED_CARD);
@@ -77,6 +73,12 @@ class PaymentGatewayControllerTest {
     return mvc.perform(MockMvcRequestBuilders.post(POST_PAYMENT_PATH)
         .contentType(MediaType.APPLICATION_JSON)
         .content(new ObjectMapper().writeValueAsString(body)));
+  }
+
+  private ResultActions postRawPayment(String body) throws Exception {
+    return mvc.perform(MockMvcRequestBuilders.post(POST_PAYMENT_PATH)
+        .contentType(MediaType.APPLICATION_JSON)
+        .content(body));
   }
 
   @Test
@@ -107,7 +109,7 @@ class PaymentGatewayControllerTest {
   void whenPaymentWithIdDoesNotExistThen404IsReturned() throws Exception {
     mvc.perform(MockMvcRequestBuilders.get(GET_PAYMENT_PATH + UUID.randomUUID()))
         .andExpect(status().isNotFound())
-        .andExpect(jsonPath("$.message").value("Page not found"));
+        .andExpect(jsonPath("$.message").value("Payment ID not found"));
   }
 
 
@@ -249,152 +251,99 @@ class PaymentGatewayControllerTest {
             .andExpect(status().isServiceUnavailable())
             .andExpect(jsonPath("$.message").value(BANK_FAILURE_MESSAGE));
       }
-    }
 
+      @Test
+      void whenBankReturnsEmptyResponseThenThrowError() throws Exception {
+        server.expect(requestTo(bankPaymentsUrl()))
+            .andRespond(withSuccess());
+
+        postPayment(validPayment())
+            .andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.message").value(BANK_FAILURE_MESSAGE));
+      }
+    }
 
     @Nested
     @DisplayName("When the request is invalid it is rejected and the bank is never called")
     class RejectedRequests {
-
-      @Test
-      void whenCardNumberIsMissing() throws Exception {
-        Map<String, Object> body = validPayment();
-        body.remove("card_number");
-
-        postPayment(body)
-            .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.message").value(CARD_NUMBER_REQUIRED_MESSAGE));
-      }
-
       @ParameterizedTest
       @ValueSource(strings = {
           "1234567890123",         // 13 digits, too short
           "12345678901234567890",  // 20 digits, too long
           "1234abcd56789012",      // contains letters
           "1234 5678 9012 3456",   // contains spaces
-          ""                       // empty
+          "123",
+          ""
       })
       void whenCardNumberIsInvalid(String cardNumber) throws Exception {
         Map<String, Object> body = validPayment();
         body.put("card_number", cardNumber);
 
-        postPayment(body).andExpect(status().isBadRequest());
+        postPayment(body).andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.status").value(REJECTED.getName()))
+            .andExpect(jsonPath("$.card_number_last_four").value(nullValue()));
       }
 
       @Test
-      void whenExpiryMonthIsMissing() throws Exception {
+      void whenExpiryMonthIsMissingThenARejectedPaymentIsReturned() throws Exception {
         Map<String, Object> body = validPayment();
         body.remove("expiry_month");
 
         postPayment(body)
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.message").value(EXPIRY_MONTH_REQUIRED_MESSAGE));
-      }
-
-      @ParameterizedTest
-      @ValueSource(ints = {0, 13, 15, -1})
-      void whenExpiryMonthIsOutsideTheRange(int month) throws Exception {
-        Map<String, Object> body = validPayment();
-        body.put("expiry_month", month);
-
-        postPayment(body)
-            .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.message").value(EXPIRY_MONTH_RANGE_MESSAGE));
+            .andExpect(jsonPath("$.status").value(REJECTED.getName()))
+            .andExpect(jsonPath("$.expiry_month").value(nullValue()));
       }
 
       @Test
-      void whenExpiryYearIsMissing() throws Exception {
+      void whenExpiryYearIsMissingThenARejectedPaymentIsReturned() throws Exception {
         Map<String, Object> body = validPayment();
         body.remove("expiry_year");
 
-        postPayment(body).andExpect(status().isBadRequest());
-      }
-
-      @Test
-      void whenExpiryYearIsInThePast() throws Exception {
-        Map<String, Object> body = validPayment();
-        body.put("expiry_year", LocalDate.now().getYear() - 1);
-
         postPayment(body)
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.message").value(EXPIRY_MESSAGE));
+            .andExpect(jsonPath("$.status").value(REJECTED.getName()))
+            .andExpect(jsonPath("$.expiry_year").value(nullValue()));
       }
 
       @Test
-      void whenCardExpiredLastMonth() throws Exception {
-        YearMonth lastMonth = YearMonth.now().minusMonths(1);
-        Map<String, Object> body = validPayment();
-        body.put("expiry_month", lastMonth.getMonthValue());
-        body.put("expiry_year", lastMonth.getYear());
+      void whenRequestHasNoBodyShouldThrowReturnRejectedStatus() throws Exception {
 
-        postPayment(body)
+        postPayment(new HashMap<>())
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.message").value(EXPIRY_MESSAGE));
-      }
-
-
-      @ParameterizedTest
-      @ValueSource(strings = {"INR", "gbp", "GB", "GBPP", ""})
-      void whenCurrencyIsInvalid(String currency) throws Exception {
-        Map<String, Object> body = validPayment();
-        body.put("currency", currency);
-
-        postPayment(body)
-            .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.message").value(CURRENCY_MESSAGE));
+            .andExpect(jsonPath("$.status").value(REJECTED.getName()));
       }
 
       @Test
-      void whenCurrencyIsMissing() throws Exception {
-        Map<String, Object> body = validPayment();
-        body.remove("currency");
-
-        postPayment(body).andExpect(status().isBadRequest());
-      }
-
-
-      @Test
-      void whenAmountIsMissing() throws Exception {
-        Map<String, Object> body = validPayment();
-        body.remove("amount");
-
-        postPayment(body).andExpect(status().isBadRequest());
-      }
-
-      @ParameterizedTest
-      @ValueSource(ints = {0, -100})
-      void whenAmountIsNotPositive(int amount) throws Exception {
-        Map<String, Object> body = validPayment();
-        body.put("amount", amount);
-
-        postPayment(body).andExpect(status().isBadRequest());
-      }
-
-      @Test
-      void whenAmountIsNotANumber() throws Exception {
+      void nonNumericAmountIsATransportError() throws Exception {
         Map<String, Object> body = validPayment();
         body.put("amount", "abc");
 
-        postPayment(body).andExpect(status().isBadRequest());
-      }
-
-      @ParameterizedTest
-      @ValueSource(strings = {"abc", "12", "12345", "12a", ""})
-      void whenCvvIsInvalid(String cvv) throws Exception {
-        Map<String, Object> body = validPayment();
-        body.put("cvv", cvv);
-
         postPayment(body)
             .andExpect(status().isBadRequest())
-            .andExpect(jsonPath("$.message").value(CVV_MESSAGE));
+            .andExpect(jsonPath("$.message").value("Request body is missing or malformed"));
       }
 
       @Test
-      void whenCvvIsMissing() throws Exception {
-        Map<String, Object> body = validPayment();
-        body.remove("cvv");
+      void malformedJsonIsATransportError() throws Exception {
+        postRawPayment("{")
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.message").value("Request body is missing or malformed"));
+      }
 
-        postPayment(body).andExpect(status().isBadRequest());
+      @Test
+      void missingRequestBodyIsATransportError() throws Exception {
+        mvc.perform(MockMvcRequestBuilders.post(POST_PAYMENT_PATH)
+                .contentType(MediaType.APPLICATION_JSON))
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.message").value("Request body is missing or malformed"));
+      }
+
+      @Test
+      void nullJsonBodyIsATransportError() throws Exception {
+        postRawPayment("null")
+            .andExpect(status().isBadRequest())
+            .andExpect(jsonPath("$.message").value("Request body is missing or malformed"));
       }
     }
   }

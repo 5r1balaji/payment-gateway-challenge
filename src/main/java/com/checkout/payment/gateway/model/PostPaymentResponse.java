@@ -8,7 +8,7 @@ public record PostPaymentResponse(
     UUID id,
     PaymentStatus status,
     @JsonProperty("card_number_last_four") String cardNumberLastFour,
-    @JsonProperty("expiry_month") int expiryMonth,
-    @JsonProperty("expiry_year") int expiryYear,
+    @JsonProperty("expiry_month") Integer expiryMonth,
+    @JsonProperty("expiry_year") Integer expiryYear,
     String currency,
     Integer amount) {}

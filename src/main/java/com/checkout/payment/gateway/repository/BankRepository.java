@@ -29,7 +29,12 @@ public class BankRepository implements BankClient{
     );
 
     try {
-      return bankRestTemplate.postForObject("/payments", bankRequest, BankPaymentResponse.class);
+      BankPaymentResponse response =
+          bankRestTemplate.postForObject("/payments", bankRequest, BankPaymentResponse.class);
+      if (response == null) {
+        throw new BankAuthorizationException("Bank returned an empty authorization response");
+      }
+      return response;
     } catch (RestClientException e) {
       log.error("Bank payment authorisation failed", e);
       throw new BankAuthorizationException("Bank authorization failed");

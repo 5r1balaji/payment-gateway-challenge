@@ -1,14 +1,13 @@
 package com.checkout.payment.gateway.controller;
 
+import com.checkout.payment.gateway.enums.PaymentStatus;
 import com.checkout.payment.gateway.model.PaymentResponse;
 import com.checkout.payment.gateway.model.PostPaymentRequest;
 import com.checkout.payment.gateway.model.PostPaymentResponse;
 import com.checkout.payment.gateway.service.PaymentGatewayService;
 import java.util.UUID;
-import jakarta.validation.Valid;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -18,7 +17,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 @RestController
 @RequestMapping(value = "/api/v1")
-@Validated
 public class PaymentGatewayController {
 
   private final PaymentGatewayService paymentGatewayService;
@@ -33,7 +31,11 @@ public class PaymentGatewayController {
   }
 
   @PostMapping("/payments")
-  public ResponseEntity<PostPaymentResponse> processPayment(@Valid @RequestBody PostPaymentRequest postPaymentRequest) {
-    return new ResponseEntity<>(  paymentGatewayService.processPayment(postPaymentRequest) ,HttpStatus.OK);
+  public ResponseEntity<PostPaymentResponse> processPayment(@RequestBody PostPaymentRequest postPaymentRequest) {
+    PostPaymentResponse postPaymentResponse = paymentGatewayService.processPayment(postPaymentRequest);
+    if (postPaymentResponse.status().equals(PaymentStatus.REJECTED)) {
+      return ResponseEntity.badRequest().body(postPaymentResponse);
+    }
+    return ResponseEntity.ok(postPaymentResponse);
   }
 }
